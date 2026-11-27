@@ -166,7 +166,7 @@ fn convert_table_block(
                 .count()
                 > usize::from(options.first_row_is_header) + 1
         }
-        RowMode::Conservative => is_collapsed_unicode_grid(block, options.first_row_is_header),
+        RowMode::Conservative => is_rule_delimited_unicode_grid(block, options.first_row_is_header),
         RowMode::SingleLine => false,
         RowMode::Multiline => true,
     };
@@ -308,7 +308,8 @@ fn normalize_rule_char(ch: char) -> char {
     }
 }
 
-fn is_collapsed_unicode_grid(block: &[&str], first_row_is_header: bool) -> bool {
+/// Validate Conservative grouping: complete, exact-style Unicode borders and lost padding.
+fn is_rule_delimited_unicode_grid(block: &[&str], first_row_is_header: bool) -> bool {
     let [top, body @ .., bottom] = block else {
         return false;
     };
@@ -320,29 +321,18 @@ fn is_collapsed_unicode_grid(block: &[&str], first_row_is_header: bool) -> bool 
         Some('╔') => (['╔', '╦', '╗'], ['╠', '╬', '╣'], ['╚', '╩', '╝'], '═', '║'),
         _ => return false,
     };
-    let [left, joint, right] = top_rule;
-    let Some(grid) = top
-        .strip_prefix(left)
-        .and_then(|line| line.strip_suffix(right))
-    else {
-        return false;
-    };
-    let Some(widths): Option<Vec<_>> = grid
-        .split(joint)
-        .map(|run| {
-            (!run.is_empty() && run.chars().all(|ch| ch == horizontal)).then(|| run.chars().count())
-        })
-        .collect()
-    else {
+    // The corner match above already restricts `top` to Unicode border lines.
+    let Some(widths) = measure_rule(top) else {
         return false;
     };
     let render_rule = |[left, junction, right]: [char; 3]| {
-        format!(
-            "{left}{}{right}",
-            grid.replace(joint, &junction.to_string())
-        )
+        let runs: Vec<_> = widths
+            .iter()
+            .map(|&width| horizontal.to_string().repeat(width))
+            .collect();
+        format!("{left}{}{right}", runs.join(&junction.to_string()))
     };
-    if bottom.trim() != render_rule(bottom_rule) {
+    if top != render_rule(top_rule) || bottom.trim() != render_rule(bottom_rule) {
         return false;
     }
 

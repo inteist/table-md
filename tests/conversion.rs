@@ -192,6 +192,43 @@ fn conservative_override_preserves_grid_fallbacks_and_wrap_options() {
 }
 
 #[test]
+fn damaged_rules_preserve_one_table_in_every_row_mode() {
+    for input in [
+        include_str!("fixtures/damaged-ascii-rule.in"),
+        include_str!("fixtures/damaged-unicode-rule.in"),
+        include_str!("fixtures/damaged-rule-no-outer-junctions.in"),
+    ] {
+        for row_mode in [
+            RowMode::Auto,
+            RowMode::Conservative,
+            RowMode::SingleLine,
+            RowMode::Multiline,
+        ] {
+            let result = convert_with_options(
+                input,
+                Options {
+                    row_mode,
+                    ..Options::default()
+                },
+            );
+            let expected = if row_mode == RowMode::Multiline {
+                "| A | B |\n| --- | --- |\n| x<br>y | 1<br>2 |\n| z | 3 |\n"
+            } else {
+                "| A | B |\n| --- | --- |\n| x | 1 |\n| y | 2 |\n| z | 3 |\n"
+            };
+            assert_eq!(result.markdown, expected, "{row_mode:?}: {input}");
+            assert_eq!(result.table_count, 1, "{row_mode:?}: {input}");
+            assert_eq!(
+                result.row_count,
+                expected.lines().count() - 2,
+                "{row_mode:?}: {input}"
+            );
+            assert!(result.warnings.is_empty(), "{row_mode:?}: {input}");
+        }
+    }
+}
+
+#[test]
 fn auto_mode_joins_rule_separated_ascii_rows_unless_single_line_is_requested() {
     let input = "+---+---+\n| A | B |\n+---+---+\n| first | one |\n| part | two |\n+---+---+\n| next | three |\n+---+---+";
     for (row_mode, expected, row_count) in [

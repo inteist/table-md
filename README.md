@@ -181,10 +181,14 @@ Choose the mode that matches the source:
   row. Empty fragments are retained to preserve line alignment between cells.
   Separate each logical row, including the header, with a horizontal rule.
 
-- **`RowMode::Conservative`:** Group by rules only for Unicode grids with
+- **`RowMode::Conservative` (opt-in):** Group by rules only for Unicode grids with
   matching borders, consistent column counts, body dividers, and signs of lost
-  padding. Otherwise, keep separate rows and use the blank-first-cell
-  continuation heuristic for bordered tables.
+  padding. A cell whose display width is less than its column width can indicate
+  missing padding, but it does not establish a row boundary: separate records
+  between the same rules can still be merged. Use `RowMode::SingleLine` when each
+  physical line must remain a separate row. When the grid does not qualify for
+  rule-based grouping, this mode still uses the blank-first-cell continuation
+  heuristic for bordered tables.
 
 Without horizontal rules, each content line is a separate row in every mode.
 

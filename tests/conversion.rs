@@ -276,6 +276,18 @@ fn conservative_mode_measures_collapsed_cells_by_display_width() {
 }
 
 #[test]
+fn auto_mode_groups_padded_wide_characters() {
+    let input = "┌────┬────┐\n│ A  │ B  │\n├────┼────┤\n│ 漢 │ 字 │\n│ 語 │ 文 │\n├────┼────┤\n│ x  │ y  │\n└────┴────┘";
+    let result = convert(input);
+    assert_eq!(result.row_count, 2);
+    assert_eq!(
+        result.markdown,
+        "| A | B |\n| --- | --- |\n| 漢<br>語 | 字<br>文 |\n| x | y |"
+    );
+    assert!(result.warnings.is_empty());
+}
+
+#[test]
 fn multiline_option_joins_nonempty_first_cells_between_rules() {
     let input = "┌───┬───┐\n│ Name │ Notes │\n├───┼───┤\n│ first │ one │\n│ second │ two │\n├───┼───┤\n│ next │ three │\n└───┴───┘";
     let result = convert_with_options(

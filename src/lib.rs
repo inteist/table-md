@@ -1,3 +1,6 @@
 mod parser;
 
-pub use parser::{Options, ParsedTable, RowMode, convert, convert_with_options, parse_ascii_table};
+pub use parser::{
+    Options, ParsedTable, RowMode, SoftWrap, convert, convert_with_options, convert_with_soft_wrap,
+    parse_ascii_table,
+};

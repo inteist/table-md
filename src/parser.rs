@@ -4,6 +4,13 @@ pub enum RowMode {
     Auto,
     SingleLine,
     Multiline,
+    Conservative,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoftWrap {
+    LineBreak,
+    Space,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +52,10 @@ pub fn parse_ascii_table(input: &str, first_row_is_header: bool) -> ParsedTable 
 }
 
 pub fn convert_with_options(input: &str, options: Options) -> ParsedTable {
+    convert_with_soft_wrap(input, options, SoftWrap::LineBreak)
+}
+
+pub fn convert_with_soft_wrap(input: &str, options: Options, soft_wrap: SoftWrap) -> ParsedTable {
     let mut result = ParsedTable {
         markdown: String::new(),
         table_count: 0,
@@ -67,18 +78,36 @@ pub fn convert_with_options(input: &str, options: Options) -> ParsedTable {
                         .any(|line| detect_cell_delimiter(line.trim()).is_some()))
                     || is_markdown_table(&block))
             {
-                append_block(&mut result, &block, options, &mut previous_was_table);
+                append_block(
+                    &mut result,
+                    &block,
+                    options,
+                    soft_wrap,
+                    &mut previous_was_table,
+                );
                 block.clear();
             }
             block.push(line);
         } else {
-            append_block(&mut result, &block, options, &mut previous_was_table);
+            append_block(
+                &mut result,
+                &block,
+                options,
+                soft_wrap,
+                &mut previous_was_table,
+            );
             block.clear();
             result.markdown.push_str(line);
             previous_was_table = false;
         }
     }
-    append_block(&mut result, &block, options, &mut previous_was_table);
+    append_block(
+        &mut result,
+        &block,
+        options,
+        soft_wrap,
+        &mut previous_was_table,
+    );
 
     if result.table_count == 0 && !input.trim().is_empty() {
         result
@@ -92,12 +121,13 @@ fn append_block(
     result: &mut ParsedTable,
     block: &[&str],
     options: Options,
+    soft_wrap: SoftWrap,
     previous_was_table: &mut bool,
 ) {
     if block.is_empty() {
         return;
     }
-    let Some(table) = convert_table_block(block, options) else {
+    let Some(table) = convert_table_block(block, options, soft_wrap) else {
         for line in block {
             result.markdown.push_str(line);
         }
@@ -118,14 +148,35 @@ fn append_block(
     *previous_was_table = true;
 }
 
-fn convert_table_block(block: &[&str], options: Options) -> Option<ParsedTable> {
+fn convert_table_block(
+    block: &[&str],
+    options: Options,
+    soft_wrap: SoftWrap,
+) -> Option<ParsedTable> {
     if is_markdown_table(block) {
         return None;
     }
-    let groups = collect_row_groups(block, options);
+    let rule_delimited = match options.row_mode {
+        RowMode::Auto => {
+            block
+                .split(|line| is_horizontal_rule(line.trim()))
+                .filter(|group| !group.is_empty())
+                .count()
+                > usize::from(options.first_row_is_header) + 1
+        }
+        RowMode::Conservative => is_collapsed_unicode_grid(block, options.first_row_is_header),
+        RowMode::SingleLine => false,
+        RowMode::Multiline => true,
+    };
+    let separator = if rule_delimited && soft_wrap == SoftWrap::Space {
+        " "
+    } else {
+        "<br>"
+    };
+    let groups = collect_row_groups(block, options.row_mode, rule_delimited);
     let mut rows: Vec<Vec<String>> = groups
         .into_iter()
-        .map(|group| collapse_group(group, options.row_mode))
+        .map(|group| collapse_group(group, options.row_mode, separator))
         .collect();
     let column_count = rows.iter().map(Vec::len).max()?;
     let mut warnings = Vec::new();
@@ -159,18 +210,12 @@ fn convert_table_block(block: &[&str], options: Options) -> Option<ParsedTable> 
     })
 }
 
-fn collect_row_groups<'a>(block: &[&'a str], options: Options) -> Vec<Vec<&'a str>> {
+fn collect_row_groups<'a>(
+    block: &[&'a str],
+    row_mode: RowMode,
+    rule_delimited: bool,
+) -> Vec<Vec<&'a str>> {
     let has_rules = block.iter().any(|line| is_horizontal_rule(line.trim()));
-    let rule_group_count = block
-        .split(|line| is_horizontal_rule(line.trim()))
-        .filter(|group| {
-            group
-                .iter()
-                .any(|line| detect_cell_delimiter(line.trim()).is_some())
-        })
-        .count();
-    // A header separator alone does not imply that body rows are rule-separated.
-    let has_row_separators = rule_group_count > usize::from(options.first_row_is_header) + 1;
     let mut groups = Vec::new();
     let mut current = Vec::new();
 
@@ -181,13 +226,9 @@ fn collect_row_groups<'a>(block: &[&'a str], options: Options) -> Vec<Vec<&'a st
                 groups.push(std::mem::take(&mut current));
             }
         } else if let Some(delimiter) = detect_cell_delimiter(trimmed) {
-            let first_cell_empty = split_cells(trimmed, delimiter)[0].trim().is_empty();
             let starts_row = !has_rules
-                || match options.row_mode {
-                    RowMode::Auto => !has_row_separators && !first_cell_empty,
-                    RowMode::SingleLine => true,
-                    RowMode::Multiline => false,
-                };
+                || row_mode == RowMode::SingleLine
+                || (!rule_delimited && !split_cells(trimmed, delimiter)[0].trim().is_empty());
             if !current.is_empty() && starts_row {
                 groups.push(std::mem::take(&mut current));
             }
@@ -198,6 +239,98 @@ fn collect_row_groups<'a>(block: &[&'a str], options: Options) -> Vec<Vec<&'a st
         groups.push(current);
     }
     groups
+}
+
+fn is_collapsed_unicode_grid(block: &[&str], first_row_is_header: bool) -> bool {
+    let [top, body @ .., bottom] = block else {
+        return false;
+    };
+    let top = top.trim();
+    let (top_rule, divider, bottom_rule, horizontal, vertical) = match top.chars().next() {
+        Some('╭') => (['╭', '┬', '╮'], ['├', '┼', '┤'], ['╰', '┴', '╯'], '─', '│'),
+        Some('┌') => (['┌', '┬', '┐'], ['├', '┼', '┤'], ['└', '┴', '┘'], '─', '│'),
+        Some('┏') => (['┏', '┳', '┓'], ['┣', '╋', '┫'], ['┗', '┻', '┛'], '━', '┃'),
+        Some('╔') => (['╔', '╦', '╗'], ['╠', '╬', '╣'], ['╚', '╩', '╝'], '═', '║'),
+        _ => return false,
+    };
+    let [left, joint, right] = top_rule;
+    let Some(grid) = top
+        .strip_prefix(left)
+        .and_then(|line| line.strip_suffix(right))
+    else {
+        return false;
+    };
+    let Some(widths): Option<Vec<_>> = grid
+        .split(joint)
+        .map(|run| {
+            (!run.is_empty() && run.chars().all(|ch| ch == horizontal)).then(|| run.chars().count())
+        })
+        .collect()
+    else {
+        return false;
+    };
+    let render_rule = |[left, junction, right]: [char; 3]| {
+        format!(
+            "{left}{}{right}",
+            grid.replace(joint, &junction.to_string())
+        )
+    };
+    if bottom.trim() != render_rule(bottom_rule) {
+        return false;
+    }
+
+    let divider = render_rule(divider);
+    let mut dividers = 0;
+    let mut band_start = 0;
+    let mut saw_wrap = false;
+    for (index, line) in body.iter().enumerate() {
+        if !is_horizontal_rule(line.trim()) {
+            continue;
+        }
+        if line.trim() != divider {
+            return false;
+        }
+        let Some(wrap) = collapsed_band_wraps(&body[band_start..index], &widths, vertical) else {
+            return false;
+        };
+        saw_wrap |= wrap;
+        dividers += 1;
+        band_start = index + 1;
+    }
+    dividers > usize::from(first_row_is_header)
+        && collapsed_band_wraps(&body[band_start..], &widths, vertical)
+            .is_some_and(|wrap| saw_wrap || wrap)
+}
+
+fn collapsed_band_wraps(lines: &[&str], widths: &[usize], vertical: char) -> Option<bool> {
+    if lines.is_empty() {
+        return None;
+    }
+    let mut saw_wrap = false;
+    for (index, line) in lines.iter().map(|line| line.trim()).enumerate() {
+        if detect_cell_delimiter(line) != Some(vertical) {
+            return None;
+        }
+        let cells = split_cells(line, vertical);
+        if cells.len() != widths.len() {
+            return None;
+        }
+        if index > 0 {
+            let shortened = cells
+                .iter()
+                .zip(widths)
+                .any(|(cell, &width)| cell.len() < width && !cell.chars().any(char::is_control));
+            if !shortened && !cells[0].trim().is_empty() {
+                return None;
+            }
+            saw_wrap |= shortened;
+        }
+    }
+    (lines.len() == 1 || saw_wrap).then_some(saw_wrap)
+}
+
+fn is_unicode_horizontal_stroke(ch: char) -> bool {
+    matches!(ch, '─' | '━' | '═' | '╌' | '╍' | '┄' | '┅' | '┈' | '┉')
 }
 
 fn is_horizontal_rule(line: &str) -> bool {
@@ -211,9 +344,7 @@ fn is_horizontal_rule(line: &str) -> bool {
             '+' => has_corner = true,
             '-' | '=' => has_rule = true,
             ':' => {}
-            '─' | '━' | '═' | '╌' | '╍' | '┄' | '┅' | '┈' | '┉' => {
-                has_rule = true
-            }
+            _ if is_unicode_horizontal_stroke(ch) => has_rule = true,
             '\u{250c}'..='\u{254b}' | '\u{2552}'..='\u{256c}' | '\u{256d}'..='\u{2570}' => {
                 has_corner = true;
             }
@@ -270,7 +401,7 @@ fn is_markdown_separator(line: &str) -> bool {
     })
 }
 
-fn collapse_group(lines: Vec<&str>, row_mode: RowMode) -> Vec<String> {
+fn collapse_group(lines: Vec<&str>, row_mode: RowMode, separator: &str) -> Vec<String> {
     let parsed: Vec<Vec<&str>> = lines
         .into_iter()
         .map(|line| split_cells(line, detect_cell_delimiter(line).unwrap()))
@@ -284,7 +415,7 @@ fn collapse_group(lines: Vec<&str>, row_mode: RowMode) -> Vec<String> {
                 .filter(|cell| row_mode == RowMode::Multiline || !cell.is_empty())
                 .map(escape_markdown_cell)
                 .collect::<Vec<_>>()
-                .join("<br>")
+                .join(separator)
         })
         .collect()
 }

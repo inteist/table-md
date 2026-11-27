@@ -181,7 +181,17 @@ Choose the mode that matches the source:
   row. Empty fragments are retained to preserve line alignment between cells.
   Separate each logical row, including the header, with a horizontal rule.
 
+- **`RowMode::Conservative`:** Group by rules only for Unicode grids with
+  matching borders, consistent column counts, body dividers, and signs of lost
+  padding. Otherwise, keep separate rows and use the blank-first-cell
+  continuation heuristic for bordered tables.
+
 Without horizontal rules, each content line is a separate row in every mode.
+
+Use `convert_with_soft_wrap(input, options, SoftWrap::Space)` to join fragments
+with spaces in rows grouped by horizontal rules. The default is `<br>`.
+The option does not rewrite literal `<br>` in cell content or change legacy
+blank-first-cell continuations outside rule-grouped grids.
 
 Additional limitations:
 

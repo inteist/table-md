@@ -1,4 +1,7 @@
-use table_md::{Options, RowMode, convert, convert_with_options, parse_ascii_table};
+use table_md::{
+    Options, RowMode, SoftWrap, convert, convert_with_options, convert_with_soft_wrap,
+    parse_ascii_table,
+};
 
 #[test]
 fn converts_ascii_table_with_unseparated_body_rows() {
@@ -129,6 +132,105 @@ fn auto_mode_keeps_unseparated_rows_without_a_header() {
 }
 
 #[test]
+fn conservative_mode_reflows_collapsed_cells_without_rewriting_literal_markup() {
+    let input = "╭─────┬────────╮
+│ A │ B │
+├─────┼────────┤
+│ x │ p|<br> │
+│ y │ q │
+│ w │ │
+├─────┼────────┤
+│ │ z │
+╰─────┴────────╯";
+    let options = Options {
+        row_mode: RowMode::Conservative,
+        ..Options::default()
+    };
+    for (wrap, first, second) in [
+        (SoftWrap::LineBreak, "x<br>y<br>w", "p\\|<br><br>q"),
+        (SoftWrap::Space, "x y w", "p\\|<br> q"),
+    ] {
+        let result = convert_with_soft_wrap(input, options, wrap);
+        assert_eq!(result.row_count, 2, "{wrap:?}");
+        assert!(result.warnings.is_empty(), "{wrap:?}");
+        assert_eq!(
+            result.markdown,
+            format!("| A | B |\n| --- | --- |\n| {first} | {second} |\n|  | z |"),
+            "{wrap:?}"
+        );
+    }
+}
+
+#[test]
+fn conservative_mode_does_not_merge_aligned_rows_within_a_section() {
+    let input = "┌──────┬───────┐
+│ Name │ Notes │
+├──────┼───────┤
+│ A    │ 1     │
+│ B    │ 2     │
+│ │ 3 │
+├──────┼───────┤
+│ C    │ 4     │
+└──────┴───────┘";
+    let options = Options {
+        row_mode: RowMode::Conservative,
+        ..Options::default()
+    };
+    let result = convert_with_soft_wrap(input, options, SoftWrap::Space);
+    assert_eq!(result.row_count, 3);
+    assert_eq!(
+        result.markdown,
+        "| Name | Notes |\n| --- | --- |\n| A | 1 |\n| B | 2<br>3 |\n| C | 4 |"
+    );
+}
+
+#[test]
+fn conservative_mode_reflows_square_grids_only_when_consistent() {
+    let options = Options {
+        row_mode: RowMode::Conservative,
+        ..Options::default()
+    };
+    for (case, divider, last, row_count, expected_body, warnings) in [
+        (
+            "valid grid",
+            "├─────┼─────┤",
+            "│ z │ 3 │",
+            2,
+            "| x y | 1 2 |\n| z | 3 |",
+            &[][..],
+        ),
+        (
+            "mismatched divider",
+            "├──────┼────┤",
+            "│ z │ 3 │",
+            3,
+            "| x | 1 |\n| y | 2 |\n| z | 3 |",
+            &[][..],
+        ),
+        (
+            "ragged row",
+            "├─────┼─────┤",
+            "│ z │",
+            3,
+            "| x | 1 |\n| y | 2 |\n| z |  |",
+            &["Row 4 has 1 columns; padded to 2."][..],
+        ),
+    ] {
+        let input = format!(
+            "┌─────┬─────┐\n│ A │ B │\n├─────┼─────┤\n│ x │ 1 │\n│ y │ 2 │\n{divider}\n{last}\n└─────┴─────┘"
+        );
+        let result = convert_with_soft_wrap(&input, options, SoftWrap::Space);
+        assert_eq!(result.row_count, row_count, "{case}");
+        assert_eq!(
+            result.markdown,
+            format!("| A | B |\n| --- | --- |\n{expected_body}"),
+            "{case}"
+        );
+        assert_eq!(result.warnings.as_slice(), warnings, "{case}");
+    }
+}
+
+#[test]
 fn multiline_option_joins_nonempty_first_cells_between_rules() {
     let input = "┌───┬───┐\n│ Name │ Notes │\n├───┼───┤\n│ first │ one │\n│ second │ two │\n├───┼───┤\n│ next │ three │\n└───┴───┘";
     let result = convert_with_options(
@@ -148,7 +250,12 @@ fn multiline_option_joins_nonempty_first_cells_between_rules() {
 #[test]
 fn borderless_lines_are_separate_rows_even_with_multiline() {
     let input = "│ A │ B │\n│ 1 │ 2 │\n│ 3 │ 4 │";
-    for row_mode in [RowMode::Auto, RowMode::SingleLine, RowMode::Multiline] {
+    for row_mode in [
+        RowMode::Auto,
+        RowMode::SingleLine,
+        RowMode::Multiline,
+        RowMode::Conservative,
+    ] {
         let result = convert_with_options(
             input,
             Options {

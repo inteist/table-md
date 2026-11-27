@@ -1,3 +1,5 @@
+use std::{fs, path::Path};
+
 use table_md::{
     Options, RowMode, SoftWrap, convert, convert_with_options, convert_with_soft_wrap,
     parse_ascii_table,
@@ -68,15 +70,64 @@ fn joins_blank_first_cell_continuations() {
 }
 
 #[test]
-fn auto_mode_joins_wrapped_headers_and_omits_empty_fragments() {
-    let input = include_str!("fixtures/wrapped-headers.input.md");
-    let result = convert(input);
-    assert_eq!(
-        result.markdown,
-        include_str!("fixtures/wrapped-headers.expected.md")
-    );
-    assert_eq!(result.row_count, 2);
-    assert!(result.warnings.is_empty());
+fn conversion_fixtures_match_expected_outputs() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut inputs: Vec<_> = fs::read_dir(&directory)
+        .expect("failed to read fixture directory")
+        .map(|entry| entry.expect("failed to read fixture entry").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "in"))
+        .collect();
+    inputs.sort();
+    assert!(!inputs.is_empty(), "no input fixtures found");
+
+    for path in inputs {
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        let row_mode = if name.starts_with("conservative-") {
+            RowMode::Conservative
+        } else {
+            RowMode::Auto
+        };
+        let options = Options {
+            row_mode,
+            ..Options::default()
+        };
+        let variants: &[(SoftWrap, &str)] = match name {
+            "conservative-literal-markup" => &[
+                (SoftWrap::LineBreak, "line-break.out"),
+                (SoftWrap::Space, "space.out"),
+            ],
+            _ if row_mode == RowMode::Conservative => &[(SoftWrap::Space, "out")],
+            _ => &[(SoftWrap::LineBreak, "out")],
+        };
+        let row_count = match name {
+            "conservative-aligned-rows"
+            | "conservative-square-mismatched-divider"
+            | "conservative-square-ragged-row" => Some(3),
+            "conservative-literal-markup" | "conservative-square-valid" | "wrapped-headers" => {
+                Some(2)
+            }
+            _ => None,
+        };
+        let warnings: &[&str] = match name {
+            "conservative-square-ragged-row" => &["Row 4 has 1 columns; padded to 2."],
+            _ => &[],
+        };
+        let input = fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
+        for &(wrap, extension) in variants {
+            let expected_path = path.with_extension(extension);
+            let expected = fs::read_to_string(&expected_path).unwrap_or_else(|error| {
+                panic!("failed to read {}: {error}", expected_path.display())
+            });
+            let result = convert_with_soft_wrap(&input, options, wrap);
+            let case = expected_path.display();
+            assert_eq!(result.markdown, expected, "{case}");
+            if let Some(row_count) = row_count {
+                assert_eq!(result.row_count, row_count, "{case}");
+            }
+            assert_eq!(result.warnings.as_slice(), warnings, "{case}");
+        }
+    }
 }
 
 #[test]
@@ -160,105 +211,6 @@ fn conservative_mode_measures_collapsed_cells_by_display_width() {
         assert_eq!(result.markdown, expected);
         assert_eq!(result.row_count, row_count);
         assert!(result.warnings.is_empty());
-    }
-}
-
-#[test]
-fn conservative_mode_reflows_collapsed_cells_without_rewriting_literal_markup() {
-    let input = "╭─────┬────────╮
-│ A │ B │
-├─────┼────────┤
-│ x │ p|<br> │
-│ y │ q │
-│ w │ │
-├─────┼────────┤
-│ │ z │
-╰─────┴────────╯";
-    let options = Options {
-        row_mode: RowMode::Conservative,
-        ..Options::default()
-    };
-    for (wrap, first, second) in [
-        (SoftWrap::LineBreak, "x<br>y<br>w", "p\\|<br><br>q"),
-        (SoftWrap::Space, "x y w", "p\\|<br> q"),
-    ] {
-        let result = convert_with_soft_wrap(input, options, wrap);
-        assert_eq!(result.row_count, 2, "{wrap:?}");
-        assert!(result.warnings.is_empty(), "{wrap:?}");
-        assert_eq!(
-            result.markdown,
-            format!("| A | B |\n| --- | --- |\n| {first} | {second} |\n|  | z |"),
-            "{wrap:?}"
-        );
-    }
-}
-
-#[test]
-fn conservative_mode_does_not_merge_aligned_rows_within_a_section() {
-    let input = "┌──────┬───────┐
-│ Name │ Notes │
-├──────┼───────┤
-│ A    │ 1     │
-│ B    │ 2     │
-│ │ 3 │
-├──────┼───────┤
-│ C    │ 4     │
-└──────┴───────┘";
-    let options = Options {
-        row_mode: RowMode::Conservative,
-        ..Options::default()
-    };
-    let result = convert_with_soft_wrap(input, options, SoftWrap::Space);
-    assert_eq!(result.row_count, 3);
-    assert_eq!(
-        result.markdown,
-        "| Name | Notes |\n| --- | --- |\n| A | 1 |\n| B | 2<br>3 |\n| C | 4 |"
-    );
-}
-
-#[test]
-fn conservative_mode_reflows_square_grids_only_when_consistent() {
-    let options = Options {
-        row_mode: RowMode::Conservative,
-        ..Options::default()
-    };
-    for (case, divider, last, row_count, expected_body, warnings) in [
-        (
-            "valid grid",
-            "├─────┼─────┤",
-            "│ z │ 3 │",
-            2,
-            "| x y | 1 2 |\n| z | 3 |",
-            &[][..],
-        ),
-        (
-            "mismatched divider",
-            "├──────┼────┤",
-            "│ z │ 3 │",
-            3,
-            "| x | 1 |\n| y | 2 |\n| z | 3 |",
-            &[][..],
-        ),
-        (
-            "ragged row",
-            "├─────┼─────┤",
-            "│ z │",
-            3,
-            "| x | 1 |\n| y | 2 |\n| z |  |",
-            &["Row 4 has 1 columns; padded to 2."][..],
-        ),
-    ] {
-        let input = format!(
-            "┌─────┬─────┐\n│ A │ B │\n├─────┼─────┤\n│ x │ 1 │\n│ y │ 2 │\n{divider}\n{last}\n└─────┴─────┘"
-        );
-        let result = convert_with_soft_wrap(&input, options, SoftWrap::Space);
-        assert_eq!(result.row_count, row_count, "{case}");
-        assert_eq!(
-            result.markdown,
-            format!("| A | B |\n| --- | --- |\n{expected_body}"),
-            "{case}"
-        );
-        assert_eq!(result.warnings.as_slice(), warnings, "{case}");
     }
 }
 

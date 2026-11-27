@@ -1,6 +1,8 @@
 #![cfg(feature = "cli")]
 
+use std::fs;
 use std::io::Write;
+use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -109,14 +111,36 @@ fn multiline_joins_cell_lines_between_rules() {
 }
 
 #[test]
-fn default_mode_joins_wrapped_cells_in_rule_separated_rows() {
-    let input = include_str!("fixtures/wrapped-cells.input.md");
-    let output = run(&[], input.as_bytes());
-    assert_success(
-        &output,
-        include_str!("fixtures/wrapped-cells.expected.md"),
-        "",
-    );
+fn default_mode_fixtures_match_expected_outputs() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut inputs: Vec<_> = fs::read_dir(directory)
+        .expect("failed to read fixture directory")
+        .map(|entry| entry.expect("failed to read fixture entry").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "in"))
+        .filter(|path| {
+            !path
+                .file_stem()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("conservative-")
+        })
+        .collect();
+    inputs.sort();
+    assert!(!inputs.is_empty(), "no default-mode input fixtures found");
+
+    for path in inputs {
+        let case = path.display();
+        let input =
+            fs::read(&path).unwrap_or_else(|error| panic!("failed to read {case}: {error}"));
+        let expected_path = path.with_extension("out");
+        let expected = fs::read(&expected_path)
+            .unwrap_or_else(|error| panic!("failed to read {}: {error}", expected_path.display()));
+        let output = run(&[], &input);
+        assert!(output.status.success(), "{case}: {output:?}");
+        assert_eq!(output.stdout, expected, "{case}: stdout");
+        assert!(output.stderr.is_empty(), "{case}: {output:?}");
+    }
 }
 
 #[test]

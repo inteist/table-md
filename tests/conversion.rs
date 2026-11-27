@@ -113,6 +113,85 @@ fn conversion_fixtures_match_expected_outputs() {
 }
 
 #[test]
+fn space_wrap_preserves_literal_markup_and_omits_empty_fragments() {
+    let input = include_str!("fixtures/conservative-literal-markup.in");
+    for row_mode in [RowMode::Auto, RowMode::Conservative] {
+        let result = convert_with_soft_wrap(
+            input,
+            Options {
+                row_mode,
+                ..Options::default()
+            },
+            SoftWrap::Space,
+        );
+        assert_eq!(
+            result.markdown,
+            include_str!("fixtures/options/literal-markup-space.out"),
+            "{row_mode:?}"
+        );
+        assert_eq!(result.row_count, 2, "{row_mode:?}");
+        assert!(result.warnings.is_empty(), "{row_mode:?}");
+    }
+}
+
+#[test]
+fn conservative_override_preserves_grid_fallbacks_and_wrap_options() {
+    for (input, expected, space_expected, warnings) in [
+        (
+            include_str!("fixtures/conservative-aligned-rows.in"),
+            include_str!("fixtures/conservative-aligned-rows.out"),
+            include_str!("fixtures/conservative-aligned-rows.out"),
+            &[][..],
+        ),
+        (
+            include_str!("fixtures/conservative-literal-markup.in"),
+            include_str!("fixtures/conservative-literal-markup.out"),
+            include_str!("fixtures/options/literal-markup-space.out"),
+            &[][..],
+        ),
+        (
+            include_str!("fixtures/conservative-square-valid.in"),
+            include_str!("fixtures/conservative-square-valid.out"),
+            include_str!("fixtures/options/square-valid-space.out"),
+            &[][..],
+        ),
+        (
+            include_str!("fixtures/conservative-square-mismatched-divider.in"),
+            include_str!("fixtures/conservative-square-mismatched-divider.out"),
+            include_str!("fixtures/conservative-square-mismatched-divider.out"),
+            &[][..],
+        ),
+        (
+            include_str!("fixtures/conservative-square-ragged-row.in"),
+            include_str!("fixtures/conservative-square-ragged-row.out"),
+            include_str!("fixtures/conservative-square-ragged-row.out"),
+            &["Row 4 has 1 columns; padded to 2."][..],
+        ),
+    ] {
+        for (wrap, expected) in [
+            (SoftWrap::LineBreak, expected),
+            (SoftWrap::Space, space_expected),
+        ] {
+            let result = convert_with_soft_wrap(
+                input,
+                Options {
+                    row_mode: RowMode::Conservative,
+                    ..Options::default()
+                },
+                wrap,
+            );
+            assert_eq!(result.markdown, expected, "{wrap:?}: {input}");
+            assert_eq!(result.table_count, 1, "{wrap:?}: {input}");
+            let rows = expected.lines().count().checked_sub(2).unwrap_or_else(|| {
+                panic!("{wrap:?}: {input}: expected a header and separator before body rows")
+            });
+            assert_eq!(result.row_count, rows, "{wrap:?}: {input}");
+            assert_eq!(result.warnings.as_slice(), warnings, "{wrap:?}: {input}");
+        }
+    }
+}
+
+#[test]
 fn auto_mode_joins_rule_separated_ascii_rows_unless_single_line_is_requested() {
     let input = "+---+---+\n| A | B |\n+---+---+\n| first | one |\n| part | two |\n+---+---+\n| next | three |\n+---+---+";
     for (row_mode, expected, row_count) in [

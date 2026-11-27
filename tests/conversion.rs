@@ -185,6 +185,52 @@ fn conservative_mode_does_not_merge_aligned_rows_within_a_section() {
 }
 
 #[test]
+fn conservative_mode_reflows_square_grids_only_when_consistent() {
+    let options = Options {
+        row_mode: RowMode::Conservative,
+        ..Options::default()
+    };
+    for (case, divider, last, row_count, expected_body, warnings) in [
+        (
+            "valid grid",
+            "├─────┼─────┤",
+            "│ z │ 3 │",
+            2,
+            "| x y | 1 2 |\n| z | 3 |",
+            &[][..],
+        ),
+        (
+            "mismatched divider",
+            "├──────┼────┤",
+            "│ z │ 3 │",
+            3,
+            "| x | 1 |\n| y | 2 |\n| z | 3 |",
+            &[][..],
+        ),
+        (
+            "ragged row",
+            "├─────┼─────┤",
+            "│ z │",
+            3,
+            "| x | 1 |\n| y | 2 |\n| z |  |",
+            &["Row 4 has 1 columns; padded to 2."][..],
+        ),
+    ] {
+        let input = format!(
+            "┌─────┬─────┐\n│ A │ B │\n├─────┼─────┤\n│ x │ 1 │\n│ y │ 2 │\n{divider}\n{last}\n└─────┴─────┘"
+        );
+        let result = convert_with_soft_wrap(&input, options, SoftWrap::Space);
+        assert_eq!(result.row_count, row_count, "{case}");
+        assert_eq!(
+            result.markdown,
+            format!("| A | B |\n| --- | --- |\n{expected_body}"),
+            "{case}"
+        );
+        assert_eq!(result.warnings.as_slice(), warnings, "{case}");
+    }
+}
+
+#[test]
 fn multiline_option_joins_nonempty_first_cells_between_rules() {
     let input = "┌───┬───┐\n│ Name │ Notes │\n├───┼───┤\n│ first │ one │\n│ second │ two │\n├───┼───┤\n│ next │ three │\n└───┴───┘";
     let result = convert_with_options(

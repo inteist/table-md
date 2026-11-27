@@ -1,3 +1,5 @@
+use unicode_width::UnicodeWidthStr;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RowMode {
     #[default]
@@ -316,10 +318,9 @@ fn collapsed_band_wraps(lines: &[&str], widths: &[usize], vertical: char) -> Opt
             return None;
         }
         if index > 0 {
-            let shortened = cells
-                .iter()
-                .zip(widths)
-                .any(|(cell, &width)| cell.len() < width && !cell.chars().any(char::is_control));
+            let shortened = cells.iter().zip(widths).any(|(cell, &width)| {
+                UnicodeWidthStr::width(*cell) < width && !cell.chars().any(char::is_control)
+            });
             if !shortened && !cells[0].trim().is_empty() {
                 return None;
             }

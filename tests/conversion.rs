@@ -132,6 +132,38 @@ fn auto_mode_keeps_unseparated_rows_without_a_header() {
 }
 
 #[test]
+fn conservative_mode_measures_collapsed_cells_by_display_width() {
+    let options = Options {
+        row_mode: RowMode::Conservative,
+        ..Options::default()
+    };
+    let cases = [
+        (
+            "┌─────┬─────┐\n│ A   │ B   │\n├─────┼─────┤\n│ 漢 │ 字 │\n│ 語 │ 文 │\n├─────┼─────┤\n│ x   │ y   │\n└─────┴─────┘",
+            "| A | B |\n| --- | --- |\n| 漢 語 | 字 文 |\n| x | y |",
+            2,
+        ),
+        (
+            "┌────┬────┐\n│ A  │ B  │\n├────┼────┤\n│ e\u{301} │ a\u{301} │\n│ o\u{301} │ u\u{301} │\n├────┼────┤\n│ x  │ y  │\n└────┴────┘",
+            "| A | B |\n| --- | --- |\n| e\u{301} o\u{301} | a\u{301} u\u{301} |\n| x | y |",
+            2,
+        ),
+        (
+            "┌────┬────┐\n│ A  │ B  │\n├────┼────┤\n│ 漢 │ 字 │\n│ 語 │ 文 │\n├────┼────┤\n│ x  │ y  │\n└────┴────┘",
+            "| A | B |\n| --- | --- |\n| 漢 | 字 |\n| 語 | 文 |\n| x | y |",
+            3,
+        ),
+    ];
+
+    for (input, expected, row_count) in cases {
+        let result = convert_with_soft_wrap(input, options, SoftWrap::Space);
+        assert_eq!(result.markdown, expected);
+        assert_eq!(result.row_count, row_count);
+        assert!(result.warnings.is_empty());
+    }
+}
+
+#[test]
 fn conservative_mode_reflows_collapsed_cells_without_rewriting_literal_markup() {
     let input = "╭─────┬────────╮
 │ A │ B │

@@ -17,3 +17,4 @@ path = "src/main.rs"
 required-features = ["cli"]
 
 [dependencies]
+unicode-width = "0.2.3"

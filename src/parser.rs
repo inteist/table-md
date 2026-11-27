@@ -243,6 +243,71 @@ fn collect_row_groups<'a>(
     groups
 }
 
+/// A line recognized as a table border, even when its geometry is damaged.
+struct Rule {
+    /// Trusted column widths, absent for damaged but recognizable borders.
+    widths: Option<Vec<usize>>,
+}
+
+/// Recognize borders leniently and measure only those with trustworthy geometry.
+fn parse_rule(line: &str) -> Option<Rule> {
+    is_horizontal_rule(line).then(|| Rule {
+        widths: measure_rule(line),
+    })
+}
+
+/// Measure well-formed rules, ignoring whitespace and counting colons as strokes.
+///
+/// Callers must first recognize the line with `is_horizontal_rule` (or use
+/// `parse_rule`): this function checks only geometry, so it measures some lines
+/// that recognition rejects, such as `+:::+`, whose only strokes are colons.
+fn measure_rule(line: &str) -> Option<Vec<usize>> {
+    let mut chars = line
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .map(normalize_rule_char);
+    if !matches!(chars.next()?, '+' | '┌' | '├' | '└')
+        || !matches!(chars.next_back()?, '+' | '┐' | '┤' | '┘')
+    {
+        return None;
+    }
+    let mut widths = Vec::new();
+    let mut width = 0;
+    for ch in chars {
+        match ch {
+            '─' => width += 1,
+            '+' | '┬' | '┼' | '┴' if width > 0 => {
+                widths.push(width);
+                width = 0;
+            }
+            _ => return None,
+        }
+    }
+    if width == 0 {
+        return None;
+    }
+    widths.push(width);
+    Some(widths)
+}
+
+/// Normalize a rule character without allocating or changing its junction position.
+fn normalize_rule_char(ch: char) -> char {
+    match ch {
+        '-' | '=' | ':' => '─',
+        ch if is_unicode_horizontal_stroke(ch) => '─',
+        '┌'..='┏' | '╔' | '╒' | '╓' | '╭' => '┌',
+        '┐'..='┓' | '╗' | '╕' | '╖' | '╮' => '┐',
+        '└'..='┗' | '╚' | '╘' | '╙' | '╰' => '└',
+        '┘'..='┛' | '╝' | '╛' | '╜' | '╯' => '┘',
+        '├'..='┣' | '╠' | '╞' | '╟' => '├',
+        '┤'..='┫' | '╣' | '╡' | '╢' => '┤',
+        '┬'..='┳' | '╦' | '╤' | '╥' => '┬',
+        '┴'..='┻' | '╩' | '╧' | '╨' => '┴',
+        '┼'..='╋' | '╬' | '╪' | '╫' => '┼',
+        _ => ch,
+    }
+}
+
 fn is_collapsed_unicode_grid(block: &[&str], first_row_is_header: bool) -> bool {
     let [top, body @ .., bottom] = block else {
         return false;
@@ -444,4 +509,39 @@ fn render_markdown_table(header: &[String], body: &[Vec<String>]) -> String {
 
 fn render_markdown_row(cells: &[String]) -> String {
     format!("| {} |", cells.join(" | "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognized_rules_preserve_measured_geometry() {
+        for (line, widths) in [
+            ("+---+---+", vec![3, 3]),
+            ("+ --- + --- +", vec![3, 3]),
+            ("+:===+==:+", vec![4, 3]),
+            ("┝━━━┿━━━━┥", vec![3, 4]),
+        ] {
+            assert!(is_horizontal_rule(line), "not recognized: {line}");
+            assert_eq!(measure_rule(line), Some(widths.clone()), "{line}");
+            assert_eq!(parse_rule(line).unwrap().widths, Some(widths), "{line}");
+        }
+    }
+
+    #[test]
+    fn damaged_rules_are_recognized_but_not_measured() {
+        for line in ["+---+---", "├───┼───", "───┼───", "┌───", "---+"]
+        {
+            let rule = parse_rule(line).unwrap_or_else(|| panic!("not recognized: {line}"));
+            assert!(rule.widths.is_none(), "unexpected geometry: {line}");
+            assert!(is_horizontal_rule(line), "not recognized as a rule: {line}");
+        }
+        for line in ["---", "───", "│ - ║", "┌─oops─┐"] {
+            assert!(
+                parse_rule(line).is_none(),
+                "recognized prose as a rule: {line}"
+            );
+        }
+    }
 }

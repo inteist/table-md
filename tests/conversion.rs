@@ -81,52 +81,34 @@ fn conversion_fixtures_match_expected_outputs() {
     assert!(!inputs.is_empty(), "no input fixtures found");
 
     for path in inputs {
-        let name = path.file_stem().unwrap().to_str().unwrap();
-        let row_mode = if name.starts_with("conservative-") {
-            RowMode::Conservative
-        } else {
-            RowMode::Auto
-        };
-        let options = Options {
-            row_mode,
-            ..Options::default()
-        };
-        let variants: &[(SoftWrap, &str)] = match name {
-            "conservative-literal-markup" => &[
-                (SoftWrap::LineBreak, "line-break.out"),
-                (SoftWrap::Space, "space.out"),
-            ],
-            _ if row_mode == RowMode::Conservative => &[(SoftWrap::Space, "out")],
-            _ => &[(SoftWrap::LineBreak, "out")],
-        };
-        let row_count = match name {
-            "conservative-aligned-rows"
-            | "conservative-square-mismatched-divider"
-            | "conservative-square-ragged-row" => Some(3),
-            "conservative-literal-markup" | "conservative-square-valid" | "wrapped-headers" => {
-                Some(2)
-            }
-            _ => None,
-        };
-        let warnings: &[&str] = match name {
-            "conservative-square-ragged-row" => &["Row 4 has 1 columns; padded to 2."],
-            _ => &[],
-        };
+        let case = path.display();
         let input = fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
-        for &(wrap, extension) in variants {
-            let expected_path = path.with_extension(extension);
-            let expected = fs::read_to_string(&expected_path).unwrap_or_else(|error| {
-                panic!("failed to read {}: {error}", expected_path.display())
+            .unwrap_or_else(|error| panic!("failed to read {case}: {error}"));
+        let expected_path = path.with_extension("out");
+        let expected = fs::read_to_string(&expected_path)
+            .unwrap_or_else(|error| panic!("failed to read {}: {error}", expected_path.display()));
+        let warnings_path = path.with_extension("warnings");
+        let warnings = match fs::read_to_string(&warnings_path) {
+            Ok(warnings) => warnings,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => panic!("failed to read {}: {error}", warnings_path.display()),
+        };
+        let result = convert(&input);
+        assert_eq!(result.markdown, expected, "{case}");
+        assert_eq!(
+            result.table_count, 1,
+            "{case}: fixtures must contain one table"
+        );
+        let rows =
+            expected.lines().count().checked_sub(2).unwrap_or_else(|| {
+                panic!("{case}: expected a header and separator before body rows")
             });
-            let result = convert_with_soft_wrap(&input, options, wrap);
-            let case = expected_path.display();
-            assert_eq!(result.markdown, expected, "{case}");
-            if let Some(row_count) = row_count {
-                assert_eq!(result.row_count, row_count, "{case}");
-            }
-            assert_eq!(result.warnings.as_slice(), warnings, "{case}");
-        }
+        assert_eq!(result.row_count, rows, "{case}");
+        assert_eq!(
+            result.warnings,
+            warnings.lines().collect::<Vec<_>>(),
+            "{case}"
+        );
     }
 }
 

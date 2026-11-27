@@ -117,14 +117,6 @@ fn default_mode_fixtures_match_expected_outputs() {
         .expect("failed to read fixture directory")
         .map(|entry| entry.expect("failed to read fixture entry").path())
         .filter(|path| path.extension().is_some_and(|extension| extension == "in"))
-        .filter(|path| {
-            !path
-                .file_stem()
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .starts_with("conservative-")
-        })
         .collect();
     inputs.sort();
     assert!(!inputs.is_empty(), "no default-mode input fixtures found");
@@ -134,12 +126,25 @@ fn default_mode_fixtures_match_expected_outputs() {
         let input =
             fs::read(&path).unwrap_or_else(|error| panic!("failed to read {case}: {error}"));
         let expected_path = path.with_extension("out");
-        let expected = fs::read(&expected_path)
+        let mut expected = fs::read(&expected_path)
             .unwrap_or_else(|error| panic!("failed to read {}: {error}", expected_path.display()));
+        if !expected.ends_with(b"\n") {
+            expected.push(b'\n');
+        }
+        let warnings_path = path.with_extension("warnings");
+        let warnings = match fs::read_to_string(&warnings_path) {
+            Ok(warnings) => warnings,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => panic!("failed to read {}: {error}", warnings_path.display()),
+        };
+        let stderr: String = warnings
+            .lines()
+            .map(|warning| format!("table-md: warning: {warning}\n"))
+            .collect();
         let output = run(&[], &input);
         assert!(output.status.success(), "{case}: {output:?}");
         assert_eq!(output.stdout, expected, "{case}: stdout");
-        assert!(output.stderr.is_empty(), "{case}: {output:?}");
+        assert_eq!(output.stderr, stderr.as_bytes(), "{case}: stderr");
     }
 }
 

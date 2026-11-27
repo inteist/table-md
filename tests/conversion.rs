@@ -133,33 +133,30 @@ fn auto_mode_keeps_unseparated_rows_without_a_header() {
 
 #[test]
 fn conservative_mode_reflows_collapsed_cells_without_rewriting_literal_markup() {
-    let input = "╭────────────┬────────────╮
-│ Name │ Notes │
-├────────────┼────────────┤
-│ First │ x | y │
-│ row │ a<br>b │
-│ continues │ │
-├────────────┼────────────┤
-│ │ next │
-╰────────────┴────────────╯";
+    let input = "╭─────┬────────╮
+│ A │ B │
+├─────┼────────┤
+│ x │ p|<br> │
+│ y │ q │
+│ w │ │
+├─────┼────────┤
+│ │ z │
+╰─────┴────────╯";
     let options = Options {
         row_mode: RowMode::Conservative,
         ..Options::default()
     };
-    for (wrap, name, notes) in [
-        (
-            SoftWrap::LineBreak,
-            "First<br>row<br>continues",
-            "x \\| y<br>a<br>b",
-        ),
-        (SoftWrap::Space, "First row continues", "x \\| y a<br>b"),
+    for (wrap, first, second) in [
+        (SoftWrap::LineBreak, "x<br>y<br>w", "p\\|<br><br>q"),
+        (SoftWrap::Space, "x y w", "p\\|<br> q"),
     ] {
         let result = convert_with_soft_wrap(input, options, wrap);
-        assert_eq!(result.row_count, 2);
-        assert!(result.warnings.is_empty());
+        assert_eq!(result.row_count, 2, "{wrap:?}");
+        assert!(result.warnings.is_empty(), "{wrap:?}");
         assert_eq!(
             result.markdown,
-            format!("| Name | Notes |\n| --- | --- |\n| {name} | {notes} |\n|  | next |")
+            format!("| A | B |\n| --- | --- |\n| {first} | {second} |\n|  | z |"),
+            "{wrap:?}"
         );
     }
 }

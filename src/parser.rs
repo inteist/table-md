@@ -159,14 +159,8 @@ fn convert_table_block(
         return None;
     }
     let rule_delimited = match options.row_mode {
-        RowMode::Auto => {
-            block
-                .split(|line| is_horizontal_rule(line.trim()))
-                .filter(|group| !group.is_empty())
-                .count()
-                > usize::from(options.first_row_is_header) + 1
-        }
-        RowMode::Conservative => is_collapsed_unicode_grid(block, options.first_row_is_header),
+        RowMode::Auto => auto_rule_delimited(block, options.first_row_is_header),
+        RowMode::Conservative => is_rule_delimited_unicode_grid(block, options.first_row_is_header),
         RowMode::SingleLine => false,
         RowMode::Multiline => true,
     };
@@ -243,7 +237,113 @@ fn collect_row_groups<'a>(
     groups
 }
 
-fn is_collapsed_unicode_grid(block: &[&str], first_row_is_header: bool) -> bool {
+/// Infer grouping from the rules and content that are present, without requiring outer borders.
+fn auto_rule_delimited(block: &[&str], first_row_is_header: bool) -> bool {
+    let rules: Option<Vec<_>> = block
+        .iter()
+        .filter_map(|line| parse_rule(line.trim()))
+        .map(|rule| rule.widths)
+        .collect();
+    let Some(rules) = rules else {
+        return false;
+    };
+    let Some(widths) = rules.first() else {
+        return false;
+    };
+    if rules.iter().any(|rule| rule != widths) {
+        return false;
+    }
+    let Some(vertical) = block
+        .iter()
+        .find_map(|line| detect_cell_delimiter(line.trim()))
+    else {
+        return false;
+    };
+    let bands: Vec<_> = block
+        .split(|line| is_horizontal_rule(line.trim()))
+        .filter(|band| !band.is_empty())
+        .collect();
+    bands.len() > usize::from(first_row_is_header) + 1
+        && bands.iter().all(|band| {
+            classify_grid_band(band, widths, vertical, GridPolicy::AllowPadded).is_some()
+        })
+}
+
+/// A line recognized as a table border, even when its geometry is damaged.
+struct Rule {
+    /// Trusted column widths, absent for damaged but recognizable borders.
+    widths: Option<Vec<usize>>,
+}
+
+/// Recognize borders leniently and measure only those with trustworthy geometry.
+fn parse_rule(line: &str) -> Option<Rule> {
+    is_horizontal_rule(line).then(|| Rule {
+        widths: measure_rule(line),
+    })
+}
+
+/// Measure well-formed rules, ignoring whitespace and counting colons as strokes.
+///
+/// Callers must first recognize the line with `is_horizontal_rule` (or use
+/// `parse_rule`): this function checks only geometry, so it measures some lines
+/// that recognition rejects, such as `+:::+`, whose only strokes are colons.
+fn measure_rule(line: &str) -> Option<Vec<usize>> {
+    let mut chars = line
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .map(normalize_rule_char);
+    if !matches!(chars.next()?, '+' | '┌' | '├' | '└')
+        || !matches!(chars.next_back()?, '+' | '┐' | '┤' | '┘')
+    {
+        return None;
+    }
+    let mut widths = Vec::new();
+    let mut width = 0;
+    for ch in chars {
+        match ch {
+            '─' => width += 1,
+            '+' | '┬' | '┼' | '┴' if width > 0 => {
+                widths.push(width);
+                width = 0;
+            }
+            _ => return None,
+        }
+    }
+    if width == 0 {
+        return None;
+    }
+    widths.push(width);
+    Some(widths)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GridPolicy {
+    /// Conservative mode requires evidence of collapsed padding and rejects aligned records.
+    RequireCollapsed,
+    /// Auto mode also permits fully padded bands, but not mixed aligned/collapsed records.
+    AllowPadded,
+}
+
+/// Normalize a rule character without allocating or changing its junction position.
+fn normalize_rule_char(ch: char) -> char {
+    match ch {
+        '-' | '=' | ':' => '─',
+        ch if is_unicode_horizontal_stroke(ch) => '─',
+        '┌'..='┏' | '╔' | '╒' | '╓' | '╭' => '┌',
+        '┐'..='┓' | '╗' | '╕' | '╖' | '╮' => '┐',
+        '└'..='┗' | '╚' | '╘' | '╙' | '╰' => '└',
+        '┘'..='┛' | '╝' | '╛' | '╜' | '╯' => '┘',
+        '├'..='┣' | '╠' | '╞' | '╟' => '├',
+        '┤'..='┫' | '╣' | '╡' | '╢' => '┤',
+        '┬'..='┳' | '╦' | '╤' | '╥' => '┬',
+        '┴'..='┻' | '╩' | '╧' | '╨' => '┴',
+        '┼'..='╋' | '╬' | '╪' | '╫' => '┼',
+        _ => ch,
+    }
+}
+
+/// Validate Conservative grouping: complete, exact-style Unicode borders and lost padding.
+fn is_rule_delimited_unicode_grid(block: &[&str], first_row_is_header: bool) -> bool {
     let [top, body @ .., bottom] = block else {
         return false;
     };
@@ -255,29 +355,18 @@ fn is_collapsed_unicode_grid(block: &[&str], first_row_is_header: bool) -> bool 
         Some('╔') => (['╔', '╦', '╗'], ['╠', '╬', '╣'], ['╚', '╩', '╝'], '═', '║'),
         _ => return false,
     };
-    let [left, joint, right] = top_rule;
-    let Some(grid) = top
-        .strip_prefix(left)
-        .and_then(|line| line.strip_suffix(right))
-    else {
-        return false;
-    };
-    let Some(widths): Option<Vec<_>> = grid
-        .split(joint)
-        .map(|run| {
-            (!run.is_empty() && run.chars().all(|ch| ch == horizontal)).then(|| run.chars().count())
-        })
-        .collect()
-    else {
+    // The corner match above already restricts `top` to Unicode border lines.
+    let Some(widths) = measure_rule(top) else {
         return false;
     };
     let render_rule = |[left, junction, right]: [char; 3]| {
-        format!(
-            "{left}{}{right}",
-            grid.replace(joint, &junction.to_string())
-        )
+        let runs: Vec<_> = widths
+            .iter()
+            .map(|&width| horizontal.to_string().repeat(width))
+            .collect();
+        format!("{left}{}{right}", runs.join(&junction.to_string()))
     };
-    if bottom.trim() != render_rule(bottom_rule) {
+    if top != render_rule(top_rule) || bottom.trim() != render_rule(bottom_rule) {
         return false;
     }
 
@@ -292,7 +381,12 @@ fn is_collapsed_unicode_grid(block: &[&str], first_row_is_header: bool) -> bool 
         if line.trim() != divider {
             return false;
         }
-        let Some(wrap) = collapsed_band_wraps(&body[band_start..index], &widths, vertical) else {
+        let Some(wrap) = classify_grid_band(
+            &body[band_start..index],
+            &widths,
+            vertical,
+            GridPolicy::RequireCollapsed,
+        ) else {
             return false;
         };
         saw_wrap |= wrap;
@@ -300,15 +394,28 @@ fn is_collapsed_unicode_grid(block: &[&str], first_row_is_header: bool) -> bool 
         band_start = index + 1;
     }
     dividers > usize::from(first_row_is_header)
-        && collapsed_band_wraps(&body[band_start..], &widths, vertical)
-            .is_some_and(|wrap| saw_wrap || wrap)
+        && classify_grid_band(
+            &body[band_start..],
+            &widths,
+            vertical,
+            GridPolicy::RequireCollapsed,
+        )
+        .is_some_and(|wrap| saw_wrap || wrap)
 }
 
-fn collapsed_band_wraps(lines: &[&str], widths: &[usize], vertical: char) -> Option<bool> {
+/// Return whether a valid band contains shortened continuation cells, or `None`
+/// for inconsistent columns or a mixture of aligned records and shortened continuations.
+fn classify_grid_band(
+    lines: &[&str],
+    widths: &[usize],
+    vertical: char,
+    policy: GridPolicy,
+) -> Option<bool> {
     if lines.is_empty() {
         return None;
     }
     let mut saw_wrap = false;
+    let mut saw_aligned_row = false;
     for (index, line) in lines.iter().map(|line| line.trim()).enumerate() {
         if detect_cell_delimiter(line) != Some(vertical) {
             return None;
@@ -322,37 +429,43 @@ fn collapsed_band_wraps(lines: &[&str], widths: &[usize], vertical: char) -> Opt
                 UnicodeWidthStr::width(*cell) < width && !cell.chars().any(char::is_control)
             });
             if !shortened && !cells[0].trim().is_empty() {
-                return None;
+                if policy == GridPolicy::RequireCollapsed {
+                    return None;
+                }
+                saw_aligned_row = true;
             }
             saw_wrap |= shortened;
         }
     }
-    (lines.len() == 1 || saw_wrap).then_some(saw_wrap)
+    (!(saw_aligned_row && saw_wrap)
+        && (lines.len() == 1 || saw_wrap || policy == GridPolicy::AllowPadded))
+        .then_some(saw_wrap)
 }
 
 fn is_unicode_horizontal_stroke(ch: char) -> bool {
     matches!(ch, '─' | '━' | '═' | '╌' | '╍' | '┄' | '┅' | '┈' | '┉')
 }
 
+/// Recognize border characters without measuring or allocating, including damaged rules.
 fn is_horizontal_rule(line: &str) -> bool {
     if detect_cell_delimiter(line).is_some() {
         return false;
     }
     let mut has_corner = false;
-    let mut has_rule = false;
+    let mut has_stroke = false;
     for ch in line.chars().filter(|ch| !ch.is_whitespace()) {
         match ch {
             '+' => has_corner = true,
-            '-' | '=' => has_rule = true,
+            '-' | '=' => has_stroke = true,
             ':' => {}
-            _ if is_unicode_horizontal_stroke(ch) => has_rule = true,
+            _ if is_unicode_horizontal_stroke(ch) => has_stroke = true,
             '\u{250c}'..='\u{254b}' | '\u{2552}'..='\u{256c}' | '\u{256d}'..='\u{2570}' => {
                 has_corner = true;
             }
             _ => return false,
         }
     }
-    has_corner && has_rule
+    has_corner && has_stroke
 }
 
 fn detect_cell_delimiter(line: &str) -> Option<char> {
@@ -444,4 +557,39 @@ fn render_markdown_table(header: &[String], body: &[Vec<String>]) -> String {
 
 fn render_markdown_row(cells: &[String]) -> String {
     format!("| {} |", cells.join(" | "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognized_rules_preserve_measured_geometry() {
+        for (line, widths) in [
+            ("+---+---+", vec![3, 3]),
+            ("+ --- + --- +", vec![3, 3]),
+            ("+:===+==:+", vec![4, 3]),
+            ("┝━━━┿━━━━┥", vec![3, 4]),
+        ] {
+            assert!(is_horizontal_rule(line), "not recognized: {line}");
+            assert_eq!(measure_rule(line), Some(widths.clone()), "{line}");
+            assert_eq!(parse_rule(line).unwrap().widths, Some(widths), "{line}");
+        }
+    }
+
+    #[test]
+    fn damaged_rules_are_recognized_but_not_measured() {
+        for line in ["+---+---", "├───┼───", "───┼───", "┌───", "---+"]
+        {
+            let rule = parse_rule(line).unwrap_or_else(|| panic!("not recognized: {line}"));
+            assert!(rule.widths.is_none(), "unexpected geometry: {line}");
+            assert!(is_horizontal_rule(line), "not recognized as a rule: {line}");
+        }
+        for line in ["---", "───", "│ - ║", "┌─oops─┐"] {
+            assert!(
+                parse_rule(line).is_none(),
+                "recognized prose as a rule: {line}"
+            );
+        }
+    }
 }

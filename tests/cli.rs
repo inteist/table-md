@@ -1,6 +1,8 @@
 #![cfg(feature = "cli")]
 
+use std::fs;
 use std::io::Write;
+use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -109,14 +111,41 @@ fn multiline_joins_cell_lines_between_rules() {
 }
 
 #[test]
-fn default_mode_joins_wrapped_cells_in_rule_separated_rows() {
-    let input = include_str!("fixtures/wrapped-cells.input.md");
-    let output = run(&[], input.as_bytes());
-    assert_success(
-        &output,
-        include_str!("fixtures/wrapped-cells.expected.md"),
-        "",
-    );
+fn default_mode_fixtures_match_expected_outputs() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut inputs: Vec<_> = fs::read_dir(directory)
+        .expect("failed to read fixture directory")
+        .map(|entry| entry.expect("failed to read fixture entry").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "in"))
+        .collect();
+    inputs.sort();
+    assert!(!inputs.is_empty(), "no default-mode input fixtures found");
+
+    for path in inputs {
+        let case = path.display();
+        let input =
+            fs::read(&path).unwrap_or_else(|error| panic!("failed to read {case}: {error}"));
+        let expected_path = path.with_extension("out");
+        let mut expected = fs::read(&expected_path)
+            .unwrap_or_else(|error| panic!("failed to read {}: {error}", expected_path.display()));
+        if !expected.ends_with(b"\n") {
+            expected.push(b'\n');
+        }
+        let warnings_path = path.with_extension("warnings");
+        let warnings = match fs::read_to_string(&warnings_path) {
+            Ok(warnings) => warnings,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => panic!("failed to read {}: {error}", warnings_path.display()),
+        };
+        let stderr: String = warnings
+            .lines()
+            .map(|warning| format!("table-md: warning: {warning}\n"))
+            .collect();
+        let output = run(&[], &input);
+        assert!(output.status.success(), "{case}: {output:?}");
+        assert_eq!(output.stdout, expected, "{case}: stdout");
+        assert_eq!(output.stderr, stderr.as_bytes(), "{case}: stderr");
+    }
 }
 
 #[test]

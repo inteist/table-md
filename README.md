@@ -169,19 +169,34 @@ was converted.
 Wrapped cells and separate rows with empty first columns can look identical.
 Choose the mode that matches the source:
 
-- **`RowMode::Auto` (default):** If horizontal rules separate body rows, all
-  content lines between rules form one row, even when the first cell is nonempty.
-  Otherwise, in bordered tables, a line whose first cell is empty continues the
-  previous row. A header separator alone does not enable multiline grouping.
-  Empty fragments are omitted when joining cells. For a single wrapped body row
-  with no other body-row separators, use `RowMode::Multiline` explicitly.
+- **`RowMode::Auto` (default):** Detect row grouping from the input. ASCII and
+  Unicode tables follow the same rules.
+  - *Groups lines between rules when* horizontal rules split the body into at
+    least two sections, all rules that are present have the same column
+    positions, and every content line has the same column count. Both fully
+    padded and collapsed wrapped cells are supported, and cell text may exceed
+    the widths in the rules.
+  - *Accepted rule variations:* outer borders are optional, and a pasted
+    fragment may end with a divider. Border weights, dash styles, and alignment
+    colons may differ between rules, and ASCII rules can enclose Unicode cells.
+    Whitespace inside rules is permitted but is not counted in column widths.
+  - *Falls back for the whole table when* a rule cannot be measured (for
+    example, it is missing an end junction), rule widths differ, a row has a
+    different column count, or a section mixes aligned records with shortened
+    continuation lines. A damaged rule never splits the table.
+  - *In the fallback,* a line whose first cell is empty continues the previous
+    row in bordered tables.
+  - A header separator alone does not enable grouping. Empty fragments are
+    omitted when joining cells. For a single wrapped body row with no other
+    body-row separators, use `RowMode::Multiline` explicitly.
 - **`RowMode::SingleLine`:** Every content line is a row. Use this when empty
   first cells are actual data rather than continuation markers.
 - **`RowMode::Multiline`:** All content lines between horizontal rules form one
   row. Empty fragments are retained to preserve line alignment between cells.
   Separate each logical row, including the header, with a horizontal rule.
 
-- **`RowMode::Conservative` (opt-in):** Group by rules only for Unicode grids with
+- **`RowMode::Conservative` (explicit override):** Unlike automatic detection,
+  require signs of lost padding before grouping by rules. Accept only Unicode grids with
   matching borders, consistent column counts, body dividers, and signs of lost
   padding. A cell whose display width is less than its column width can indicate
   missing padding, but it does not establish a row boundary: separate records

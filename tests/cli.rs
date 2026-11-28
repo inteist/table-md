@@ -1,8 +1,8 @@
 #![cfg(feature = "cli")]
 
-use std::fs;
+mod common;
+
 use std::io::Write;
-use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -110,41 +110,45 @@ fn multiline_joins_cell_lines_between_rules() {
     );
 }
 
+/// Run a fixture through the CLI and compare stdout and stderr.
+fn assert_cli_fixture(fixture: &common::Fixture, args: &[&str]) {
+    let case = &fixture.case;
+    let mut expected = fixture.expected.clone();
+    if !expected.ends_with('\n') {
+        expected.push('\n');
+    }
+    let stderr: String = fixture
+        .warnings
+        .iter()
+        .map(|warning| format!("table-md: warning: {warning}\n"))
+        .collect();
+    let output = run(args, fixture.input.as_bytes());
+    assert!(output.status.success(), "{case}: {output:?}");
+    assert_eq!(output.stdout, expected.as_bytes(), "{case}: stdout");
+    assert_eq!(output.stderr, stderr.as_bytes(), "{case}: stderr");
+}
+
 #[test]
 fn default_mode_fixtures_match_expected_outputs() {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let mut inputs: Vec<_> = fs::read_dir(directory)
-        .expect("failed to read fixture directory")
-        .map(|entry| entry.expect("failed to read fixture entry").path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "in"))
-        .collect();
-    inputs.sort();
-    assert!(!inputs.is_empty(), "no default-mode input fixtures found");
+    for fixture in common::default_fixtures() {
+        assert_cli_fixture(&fixture, &[]);
+    }
+}
 
-    for path in inputs {
-        let case = path.display();
-        let input =
-            fs::read(&path).unwrap_or_else(|error| panic!("failed to read {case}: {error}"));
-        let expected_path = path.with_extension("out");
-        let mut expected = fs::read(&expected_path)
-            .unwrap_or_else(|error| panic!("failed to read {}: {error}", expected_path.display()));
-        if !expected.ends_with(b"\n") {
-            expected.push(b'\n');
+#[test]
+fn row_mode_flag_fixtures_match_expected_outputs() {
+    // Only variants with a CLI flag; the library runner covers the others.
+    let fixtures = common::variant_fixtures();
+    for (name, flag) in [
+        ("single-line", "--single-line"),
+        ("multiline", "--multiline"),
+    ] {
+        let mut checked = 0;
+        for (_, fixture) in fixtures.iter().filter(|(variant, _)| variant == name) {
+            assert_cli_fixture(fixture, &[flag]);
+            checked += 1;
         }
-        let warnings_path = path.with_extension("warnings");
-        let warnings = match fs::read_to_string(&warnings_path) {
-            Ok(warnings) => warnings,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => panic!("failed to read {}: {error}", warnings_path.display()),
-        };
-        let stderr: String = warnings
-            .lines()
-            .map(|warning| format!("table-md: warning: {warning}\n"))
-            .collect();
-        let output = run(&[], &input);
-        assert!(output.status.success(), "{case}: {output:?}");
-        assert_eq!(output.stdout, expected, "{case}: stdout");
-        assert_eq!(output.stderr, stderr.as_bytes(), "{case}: stderr");
+        assert!(checked > 0, "no CLI fixtures for variant {name}");
     }
 }
 

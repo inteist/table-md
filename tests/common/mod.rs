@@ -4,6 +4,9 @@
 //!
 //! - `<name>.in` is an input; `<name>.out` is its expected output with default
 //!   options, and the optional `<name>.warnings` lists expected warnings, one per line.
+//! - `options/<variant>/<name>.out` (and optional `.warnings`) is the expected
+//!   output of `<name>.in` with the options that the `<variant>` directory names.
+//!   Each runner maps variant names to options.
 
 // Each test crate compiles this module separately and uses only part of it.
 #![allow(dead_code)]
@@ -84,5 +87,40 @@ pub fn default_fixtures() -> Vec<Fixture> {
         .map(|input| load(input, &input.with_extension("out")))
         .collect();
     assert!(!fixtures.is_empty(), "no input fixtures found");
+    fixtures
+}
+
+/// Every option-variant expectation, paired with its variant directory name.
+pub fn variant_fixtures() -> Vec<(String, Fixture)> {
+    let directory = fixture_dir();
+    let mut variants: Vec<_> = fs::read_dir(directory.join("options"))
+        .expect("failed to read fixture options directory")
+        .map(|entry| entry.expect("failed to read fixture entry").path())
+        .filter(|path| path.is_dir())
+        .collect();
+    variants.sort();
+    let fixtures: Vec<_> = variants
+        .iter()
+        .flat_map(|variant| {
+            let name = variant.file_name().unwrap().to_string_lossy().into_owned();
+            let outputs = files_with_extension(variant, "out");
+            // An empty directory would never reach the runner's variant-name check.
+            assert!(
+                !outputs.is_empty(),
+                "no .out fixtures in {}",
+                variant.display()
+            );
+            outputs.into_iter().map({
+                let directory = &directory;
+                move |expected| {
+                    let input = directory
+                        .join(expected.file_name().unwrap())
+                        .with_extension("in");
+                    (name.clone(), load(&input, &expected))
+                }
+            })
+        })
+        .collect();
+    assert!(!fixtures.is_empty(), "no option-variant fixtures found");
     fixtures
 }

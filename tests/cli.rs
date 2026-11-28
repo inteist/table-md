@@ -136,6 +136,23 @@ fn default_mode_fixtures_match_expected_outputs() {
 }
 
 #[test]
+fn row_mode_flag_fixtures_match_expected_outputs() {
+    // Only variants with a CLI flag; the library runner covers the others.
+    let fixtures = common::variant_fixtures();
+    for (name, flag) in [
+        ("single-line", "--single-line"),
+        ("multiline", "--multiline"),
+    ] {
+        let mut checked = 0;
+        for (_, fixture) in fixtures.iter().filter(|(variant, _)| variant == name) {
+            assert_cli_fixture(fixture, &[flag]);
+            checked += 1;
+        }
+        assert!(checked > 0, "no CLI fixtures for variant {name}");
+    }
+}
+
+#[test]
 fn conversion_warnings_go_to_stderr_not_stdout() {
     let output = run(&[], RAGGED_TABLE.as_bytes());
     assert_success(&output, RAGGED_MARKDOWN, RAGGED_WARNING);

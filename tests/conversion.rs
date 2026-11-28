@@ -84,6 +84,16 @@ fn assert_fixture(fixture: &Fixture, options: Options, soft_wrap: SoftWrap) {
     assert_eq!(result.warnings, fixture.warnings, "{case}");
 }
 
+/// Every `tests/fixtures/options/<variant>/` directory and the options it stands for.
+/// Each variant must have at least one fixture, so its coverage cannot disappear silently.
+const VARIANTS: [(&str, RowMode, SoftWrap); 5] = [
+    ("auto-space", RowMode::Auto, SoftWrap::Space),
+    ("conservative", RowMode::Conservative, SoftWrap::LineBreak),
+    ("conservative-space", RowMode::Conservative, SoftWrap::Space),
+    ("single-line", RowMode::SingleLine, SoftWrap::LineBreak),
+    ("multiline", RowMode::Multiline, SoftWrap::LineBreak),
+];
+
 #[test]
 fn conversion_fixtures_match_expected_outputs() {
     for fixture in common::default_fixtures() {
@@ -92,118 +102,24 @@ fn conversion_fixtures_match_expected_outputs() {
 }
 
 #[test]
-fn space_wrap_preserves_literal_markup_and_omits_empty_fragments() {
-    let input = include_str!("fixtures/conservative-literal-markup.in");
-    for row_mode in [RowMode::Auto, RowMode::Conservative] {
-        let result = convert_with_soft_wrap(
-            input,
-            Options {
-                row_mode,
-                ..Options::default()
-            },
-            SoftWrap::Space,
-        );
-        assert_eq!(
-            result.markdown,
-            include_str!("fixtures/options/literal-markup-space.out"),
-            "{row_mode:?}"
-        );
-        assert_eq!(result.row_count, 2, "{row_mode:?}");
-        assert!(result.warnings.is_empty(), "{row_mode:?}");
+fn option_variant_fixtures_match_expected_outputs() {
+    let fixtures = common::variant_fixtures();
+    for (variant, fixture) in &fixtures {
+        let (_, row_mode, soft_wrap) = VARIANTS
+            .into_iter()
+            .find(|(name, ..)| name == variant)
+            .unwrap_or_else(|| panic!("unknown fixture variant directory: {variant}"));
+        let options = Options {
+            row_mode,
+            ..Options::default()
+        };
+        assert_fixture(fixture, options, soft_wrap);
     }
-}
-
-#[test]
-fn conservative_override_preserves_grid_fallbacks_and_wrap_options() {
-    for (input, expected, space_expected, warnings) in [
-        (
-            include_str!("fixtures/conservative-aligned-rows.in"),
-            include_str!("fixtures/conservative-aligned-rows.out"),
-            include_str!("fixtures/conservative-aligned-rows.out"),
-            &[][..],
-        ),
-        (
-            include_str!("fixtures/conservative-literal-markup.in"),
-            include_str!("fixtures/conservative-literal-markup.out"),
-            include_str!("fixtures/options/literal-markup-space.out"),
-            &[][..],
-        ),
-        (
-            include_str!("fixtures/conservative-square-valid.in"),
-            include_str!("fixtures/conservative-square-valid.out"),
-            include_str!("fixtures/options/square-valid-space.out"),
-            &[][..],
-        ),
-        (
-            include_str!("fixtures/conservative-square-mismatched-divider.in"),
-            include_str!("fixtures/conservative-square-mismatched-divider.out"),
-            include_str!("fixtures/conservative-square-mismatched-divider.out"),
-            &[][..],
-        ),
-        (
-            include_str!("fixtures/conservative-square-ragged-row.in"),
-            include_str!("fixtures/conservative-square-ragged-row.out"),
-            include_str!("fixtures/conservative-square-ragged-row.out"),
-            &["Row 4 has 1 columns; padded to 2."][..],
-        ),
-    ] {
-        for (wrap, expected) in [
-            (SoftWrap::LineBreak, expected),
-            (SoftWrap::Space, space_expected),
-        ] {
-            let result = convert_with_soft_wrap(
-                input,
-                Options {
-                    row_mode: RowMode::Conservative,
-                    ..Options::default()
-                },
-                wrap,
-            );
-            assert_eq!(result.markdown, expected, "{wrap:?}: {input}");
-            assert_eq!(result.table_count, 1, "{wrap:?}: {input}");
-            let rows = expected.lines().count().checked_sub(2).unwrap_or_else(|| {
-                panic!("{wrap:?}: {input}: expected a header and separator before body rows")
-            });
-            assert_eq!(result.row_count, rows, "{wrap:?}: {input}");
-            assert_eq!(result.warnings.as_slice(), warnings, "{wrap:?}: {input}");
-        }
-    }
-}
-
-#[test]
-fn damaged_rules_preserve_one_table_in_every_row_mode() {
-    for input in [
-        include_str!("fixtures/damaged-ascii-rule.in"),
-        include_str!("fixtures/damaged-unicode-rule.in"),
-        include_str!("fixtures/damaged-rule-no-outer-junctions.in"),
-    ] {
-        for row_mode in [
-            RowMode::Auto,
-            RowMode::Conservative,
-            RowMode::SingleLine,
-            RowMode::Multiline,
-        ] {
-            let result = convert_with_options(
-                input,
-                Options {
-                    row_mode,
-                    ..Options::default()
-                },
-            );
-            let expected = if row_mode == RowMode::Multiline {
-                "| A | B |\n| --- | --- |\n| x<br>y | 1<br>2 |\n| z | 3 |\n"
-            } else {
-                "| A | B |\n| --- | --- |\n| x | 1 |\n| y | 2 |\n| z | 3 |\n"
-            };
-            assert_eq!(result.markdown, expected, "{row_mode:?}: {input}");
-            assert_eq!(result.table_count, 1, "{row_mode:?}: {input}");
-            assert_eq!(
-                result.row_count,
-                expected.lines().count() - 2,
-                "{row_mode:?}: {input}"
-            );
-            assert!(result.warnings.is_empty(), "{row_mode:?}: {input}");
-        }
+    for (name, ..) in VARIANTS {
+        assert!(
+            fixtures.iter().any(|(variant, _)| variant == name),
+            "no fixtures for variant {name}"
+        );
     }
 }
 

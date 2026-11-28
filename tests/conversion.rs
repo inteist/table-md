@@ -1,5 +1,6 @@
-use std::{fs, path::Path};
+mod common;
 
+use common::Fixture;
 use table_md::{
     Options, RowMode, SoftWrap, convert, convert_with_options, convert_with_soft_wrap,
     parse_ascii_table,
@@ -69,46 +70,24 @@ fn joins_blank_first_cell_continuations() {
     );
 }
 
+/// Convert a fixture with the given options and compare its Markdown, table
+/// count, row count, and warnings with the expectation.
+fn assert_fixture(fixture: &Fixture, options: Options, soft_wrap: SoftWrap) {
+    let case = &fixture.case;
+    let result = convert_with_soft_wrap(&fixture.input, options, soft_wrap);
+    assert_eq!(result.markdown, fixture.expected, "{case}");
+    assert_eq!(
+        result.table_count, 1,
+        "{case}: fixtures must contain one table"
+    );
+    assert_eq!(result.row_count, fixture.expected_row_count(), "{case}");
+    assert_eq!(result.warnings, fixture.warnings, "{case}");
+}
+
 #[test]
 fn conversion_fixtures_match_expected_outputs() {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let mut inputs: Vec<_> = fs::read_dir(&directory)
-        .expect("failed to read fixture directory")
-        .map(|entry| entry.expect("failed to read fixture entry").path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "in"))
-        .collect();
-    inputs.sort();
-    assert!(!inputs.is_empty(), "no input fixtures found");
-
-    for path in inputs {
-        let case = path.display();
-        let input = fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("failed to read {case}: {error}"));
-        let expected_path = path.with_extension("out");
-        let expected = fs::read_to_string(&expected_path)
-            .unwrap_or_else(|error| panic!("failed to read {}: {error}", expected_path.display()));
-        let warnings_path = path.with_extension("warnings");
-        let warnings = match fs::read_to_string(&warnings_path) {
-            Ok(warnings) => warnings,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => panic!("failed to read {}: {error}", warnings_path.display()),
-        };
-        let result = convert(&input);
-        assert_eq!(result.markdown, expected, "{case}");
-        assert_eq!(
-            result.table_count, 1,
-            "{case}: fixtures must contain one table"
-        );
-        let rows =
-            expected.lines().count().checked_sub(2).unwrap_or_else(|| {
-                panic!("{case}: expected a header and separator before body rows")
-            });
-        assert_eq!(result.row_count, rows, "{case}");
-        assert_eq!(
-            result.warnings,
-            warnings.lines().collect::<Vec<_>>(),
-            "{case}"
-        );
+    for fixture in common::default_fixtures() {
+        assert_fixture(&fixture, Options::default(), SoftWrap::LineBreak);
     }
 }
 
